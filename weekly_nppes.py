@@ -1,4 +1,4 @@
-"""Apply weekly NPPES releases after the current monthly baseline."""
+"""Apply weekly NPPES releases after the latest committed monthly baseline."""
 
 import json
 from contextlib import closing
@@ -54,12 +54,16 @@ def history(settings: str):
             ).fetchall()
 
 
+class MonthlyCoverageError(JobError):
+    """The monthly snapshot cannot replace more recent committed weekly data."""
+
+
 def check_monthly_coverage(settings: str, archive: Path) -> None:
     through = monthly_through(archive)
     for row in history(settings):
         dates = weekly_range(row[0])
         if dates and dates[1] > through:
-            raise JobError("Monthly snapshot predates a committed weekly release. Review coverage before promotion.")
+            raise MonthlyCoverageError("Monthly snapshot predates a committed weekly release. Review coverage before promotion.")
 
 
 def select_weekly(links, through, committed: set[str]):
@@ -84,12 +88,15 @@ def run_weekly(args, now) -> int:
     period = today.strftime("%Y-%m")
     rows = history(settings)
     baseline = None
+    baseline_period = (0, 0)
     for row in rows:
         match = MONTHLY_ARCHIVE.fullmatch("/nppes/" + row[0])
-        if match and (int(match[2]), MONTHS.get(match[1])) == (today.year, today.month):
-            baseline = row
+        if match and match[1] in MONTHS:
+            candidate_period = (int(match[2]), MONTHS[match[1]])
+            if baseline_period < candidate_period <= (today.year, today.month):
+                baseline, baseline_period = row, candidate_period
     if baseline is None:
-        LOG.info("%s weekly processing waits for its monthly baseline", period)
+        LOG.info("%s weekly processing waits for an initial committed monthly baseline", period)
         return 0
     if release_name(baseline[1]) != baseline[0]:
         raise JobError("Monthly history filename and source URL do not agree.")
@@ -99,6 +106,8 @@ def run_weekly(args, now) -> int:
     if state.get("baseline") != baseline[0]:
         state = {"period": period, "baseline": baseline[0], "status": "waiting", "phase": "baseline",
                  "url": baseline[1]}
+    # Carry the same baseline and recovery state across calendar month changes.
+    state["period"] = period
     # Reconcile a commit whose local state update was interrupted.
     committed = {row[0] for row in rows}
     if state.get("phase") == "weekly" and state.get("url"):
@@ -123,6 +132,8 @@ def run_weekly(args, now) -> int:
             if dates[0] > through + timedelta(days=1):
                 raise JobError("Committed weekly history has a coverage gap.")
             through = dates[1]
+
+    LOG.info("%s weekly baseline: %s; committed coverage through %s", period, baseline[0], through)
 
     while True:
         if state["status"] in ("processing", "processing_failed"):
