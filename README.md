@@ -15,6 +15,26 @@
 | 9. Import all provider columns | **In progress** | Import all 330 main-provider CSV columns, expand the final and staging schemas, and verify wider imports and backups. |
 | 10. Completion notifications | Planned | Notify a designated recipient after the monthly import succeeds. Choose the recipient and delivery channel during this phase. |
 
+## Provider audit timestamps — server deployment pending
+
+The final provider-details table now requires nullable `datetime2(7)` audit fields:
+`InsertedUTC` records the first insertion by this application, and `LastUpdatedUTC`
+records insertion or the latest effective data change. Unchanged rows keep their
+timestamps. Existing rows retain NULL insertion times because their original
+insertion dates are unknown. The migration initializes their last-updated time
+from the existing `ImportedUTC` value, which remains maintained for compatibility.
+These UTC audit fields are separate from the dates supplied by CMS.
+
+Run `migrate_provider_timestamps.py --sql-server <server>` to preview, then add
+`--apply` to migrate the final details table transactionally. This can update
+millions of existing rows; run while the scheduled import is idle. Repeated
+migrations do not reset timestamps. Staging and historical backup tables are
+unchanged. Run readiness checks after migration, before deploying the updated
+importer. The Dev migration committed on November 24, 2026. A fresh connection
+verified 9,922,896 provider rows, all with NULL insertion times and populated
+last-updated times. Server deployment and live verification of future timestamp
+maintenance remain pending.
+
 ## Phase 1 — Database connectivity
 
 The database check uses Python 3.14.4, `pyodbc`, Microsoft ODBC Driver 17 for SQL Server, and Windows Authentication. Run it from the company network or while connected to the company VPN. The connection to the Dev database uses encryption and skips server certificate validation.
@@ -142,11 +162,13 @@ The update timestamp changes only when an effective stored value changes. Synthe
 
 The daily runner accepts `--include-weekly`. The scheduler registration script accepts `-IncludeWeekly` when weekly processing is ready to deploy. The same task and work-directory lock coordinate both monthly and weekly imports.
 
-After the current month's full release is recorded in history, weekly processing reads the monthly provider CSV's end date to establish coverage. On its first run, it may download the imported monthly ZIP to determine that date. It then selects all available Version 2 weekly files whose end dates extend coverage and imports them oldest first. An overlapping first week is eligible. A missing week stops processing before any later week is applied. Each weekly release receives its own committed history entry.
+Weekly processing uses the latest committed monthly release, including a prior month's release while a new monthly file is unavailable. It reads the monthly provider CSV's end date to establish coverage. On its first run, it may download the imported monthly ZIP to determine that date. It then selects all available Version 2 weekly files whose end dates extend coverage and imports them oldest first. An overlapping first week is eligible. A missing week stops processing before any later week is applied. Each weekly release receives its own committed history entry. No weekly imports are permitted before an initial monthly baseline is committed.
 
 Each weekly import uses the existing staging, validation, prior-data backup, promotion, and transactional staging truncation. Deactivated records retain the provider details required by Phase 7. The configured backup mode applies to every weekly import, so table mode creates a pair of full prior-data snapshots for each imported week.
 
-The job continues checking for eligible weeklies after the monthly import completes. At the start of a new month, it waits for that month's baseline before applying further weekly files. A monthly snapshot that predates a previously committed weekly end date requires operator review before promotion. This prevents the monthly snapshot from overwriting newer weekly updates. The shared `cms-attempts.json` file limits CMS attempts across both workflows to five per day.
+The job continues checking for eligible weeklies across month boundaries without waiting for a new monthly baseline. For example, the November 30-December 6 weekly file can extend November's baseline. When a monthly file arrives, its actual provider CSV coverage date must include every committed weekly end date; the monthly label alone is insufficient. A snapshot covering December 6 can replace the data already updated through that date, and subsequent weekly selection skips dates covered by the new baseline. An older monthly snapshot is held before staging or promotion, retained as ready for operator review, and logged with a warning; weekly processing can continue from the last committed baseline. The job does not automatically replay weekly releases over a stale monthly snapshot. Review or replace a held archive before attempting its import. Processing failures still stop the run and require recovery. The shared `cms-attempts.json` file limits CMS attempts across both workflows to five per day.
+
+The month-boundary change has passed 20 local regression tests, including cross-month weekly loading, duplicate avoidance, selecting the latest baseline across a year boundary, requiring an initial baseline, and monthly coverage checks. Publication, server deployment, and live verification of this change remain pending. Existing SQL history and work-directory state are reused; do not clear them to deploy this change.
 
 Weekly release state is stored in `monthly-work/weekly-state.json`. A weekly processing failure stops subsequent weeks and requires operator review followed by `--resume --include-weekly`. Committed SQL history resolves a restart after commit. The weekly option is pending server deployment and live-run verification.
 

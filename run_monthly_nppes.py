@@ -97,6 +97,9 @@ def check_readiness(args, today: datetime) -> int:
                 if table in (DETAIL_TABLE, DETAIL_TARGET):
                     try:
                         validate_provider_columns(cursor, table)
+                        if table == DETAIL_TARGET:
+                            from migrate_provider_timestamps import validate_timestamps
+                            validate_timestamps(cursor)
                     except ValueError as error:
                         LOG.error("%s", error)
                         ready = False
@@ -254,13 +257,22 @@ def run(args, state_path: Path, now) -> int:
         archive, code = acquire_archive(args, state_path, state, today, now)
         if archive is None:
             return code
+    if args.include_weekly:
+        from weekly_nppes import MonthlyCoverageError, check_monthly_coverage
+
+        try:
+            check_monthly_coverage(settings, archive)
+        except MonthlyCoverageError:
+            # No writes have started. Keep the archive ready for operator review
+            # and let weekly processing continue from the last committed baseline.
+            state["status"] = "ready"
+            save_state(state_path, state)
+            LOG.warning("%s monthly import held: snapshot predates committed weekly coverage; "
+                        "weekly processing may continue. Operator review required.", period)
+            return 0
     state["status"] = "processing"
     save_state(state_path, state)
     try:
-        if args.include_weekly:
-            from weekly_nppes import check_monthly_coverage
-
-            check_monthly_coverage(settings, archive)
         count = process_release(args, settings, archive, state["url"], backup_label)
     except Exception as error:
         state["status"] = "processing_failed"
@@ -280,7 +292,7 @@ def main() -> int:
     parser.add_argument("--backup-mode", choices=("zip", "tables"), default="zip")
     parser.add_argument("--initial-backup-label", help="Prior release label if import history is empty.")
     parser.add_argument("--include-weekly", action="store_true",
-                        help="After the current monthly baseline is complete, process weekly updates.")
+                        help="Process weekly updates using the latest committed monthly baseline.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true", help="Retry an interrupted current-month import.")
     mode.add_argument("--readiness-only", action="store_true", help="Check CMS and Dev with read-only requests.")
