@@ -13,7 +13,8 @@
 | 7. Preserve deactivated provider details | **In progress** | Preserve existing provider details when an NPI deactivates, apply its deactivation information, and handle reactivation. |
 | 8. Weekly incremental updates | **In progress** | Discover and process weekly releases in order, track their coverage, and coordinate them with the monthly baseline. |
 | 9. Import all provider columns | **In progress** | Import all 330 main-provider CSV columns, expand the final and staging schemas, and verify wider imports and backups. |
-| 10. Completion notifications | Planned | Notify a designated recipient after the monthly import succeeds. Choose the recipient and delivery channel during this phase. |
+| 10. Secondary practice locations | **Planned - next implementation step** | Import the PL supplemental file into a new related table, preserve raw values, and add cleaned ZIP, telephone, and fax columns. |
+| 11. Completion notifications | Planned | Notify a designated recipient after the monthly import succeeds. Choose the recipient and delivery channel during this phase. |
 
 ## Provider audit timestamps — server deployment pending
 
@@ -146,7 +147,7 @@ Review the readiness task's last run result and `monthly-work/monthly.log`. Exit
 
 Before enabling the schedule, reconcile any staging rows left by earlier manual imports. The automated loader starts with empty staging. It loads and validates the release, backs up both final tables, promotes the rows, records import history, and truncates both staging tables before committing the SQL transaction. If any step fails, SQL Server rolls back the transaction. The scheduled account needs `ALTER` on both staging tables, plus the existing load, promotion, and backup permissions. If import history is empty, pass `--initial-backup-label` on the first live run to identify the data being backed up.
 
-Review `monthly-work/monthly.log`, `monthly-work/state.json`, and Task Scheduler's last run result. A processing failure requires operator review. After resolving the issue, rerun `python run_monthly_nppes.py --resume` with the same SQL Server, backup mode, and work directory. The runner checks committed import history before retrying. Rejected CSV records are recorded under `reports/`. Outbound notices remain phase-ten work.
+Review `monthly-work/monthly.log`, `monthly-work/state.json`, and Task Scheduler's last run result. A processing failure requires operator review. After resolving the issue, rerun `python run_monthly_nppes.py --resume` with the same SQL Server, backup mode, and work directory. The runner checks committed import history before retrying. Rejected CSV records are recorded under `reports/`. Outbound notices remain phase-eleven work.
 
 A one-time Task Scheduler test on the development PC launched Python 3.14.4 under the intended Windows account, reached the CMS listing, and wrote a local readiness log. Before the one-time Dev staging cleanup, the November history entry and staged NPIs were checked against the final tables. A fresh connection verified that both staging tables were empty and November history remained intact. The follow-up readiness check passed on the PC. The scheduled readiness test on the server is pending.
 
@@ -194,6 +195,41 @@ An isolated SQL rehearsal verified migration, idempotent reruns, preservation of
 The Dev migration added 215 nullable fields to each provider-details table. Verification found 331 columns in each table, 9,891,116 rows in the final table, and zero staging rows. A second migration inspection reported zero columns to add. An isolated failure test confirmed that an incompatible definition in the second table rolls back the first table's additions.
 
 Existing provider rows receive NULL in the newly added columns until they are imported again. A full monthly import is required to populate the added fields for the full active-provider population. Weekly imports populate only the NPIs in those updates. Previously suppressed details for deactivated NPIs require an earlier source or backup. Full-volume performance and server deployment remain pending, so Phase 9 stays in progress.
+
+## Phase 10 - Secondary practice locations (next implementation step)
+
+Import the `pl_pfile` supplemental CSV supplied in monthly and weekly dissemination
+archives. This contains non-primary practice locations; primary practice addresses
+remain in provider details. Create a new related Dev table, provisionally named
+`dedup.NPPES_Practice_Locations`, with one row per location and an NPI link to the
+provider. NPI alone cannot be the table's primary key because providers may have
+multiple locations. Final keys, staging, backup, and migration design are pending.
+
+Retain every source field unchanged, including address lines, city, state, country,
+postal code, telephone, telephone extension, and fax. Keep these as appropriate
+text fields to preserve leading zeroes. Add three separate derived columns:
+
+| Raw source value | Additional cleaned value | Planned rule |
+| --- | --- | --- |
+| Postal code | ZIP5 | For recognized U.S. addresses, accept a five-digit ZIP or valid nine-digit ZIP+4 (with or without its hyphen); store the first five digits as text. |
+| Telephone | TelephoneFormatted | Format a valid ten-digit U.S. number as `XXX-XXX-XXXX`; retain the telephone extension separately. |
+| Fax | FaxFormatted | Format a valid ten-digit U.S. number as `XXX-XXX-XXXX`. |
+
+Do not overwrite raw values or force international, malformed, or ambiguous values
+into U.S. formats. Leave the derived value NULL when normalization is not possible
+and record a validation status or reason; distinguish blank values from invalid
+ones. Define handling of country-code prefixes and blank country codes during
+implementation, with representative source examples and regression tests.
+
+Before live loading, verify the supplemental files' monthly/weekly coverage and
+their behavior for deleted locations, deactivated providers, and providers whose
+location list becomes empty. Specify reconciliation rules so weekly changes do
+not create duplicate or stale locations, and preserve existing provider details.
+Include transactional loading, verification, recoverable backups, release history,
+and audit timestamps in the implementation design.
+
+This is a roadmap addition only. No practice-location table has been created and
+no PL records have been imported.
 
 ## Branches
 
