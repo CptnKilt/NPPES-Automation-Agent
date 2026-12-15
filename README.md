@@ -322,6 +322,41 @@ The full December verification completed successfully (`passed: true`, no differ
 
 The verifier finished and released its database read locks. It performs no database writes. Phase 10 (secondary practice locations) is the next implementation step; phase 11 notifications and the deferred backup-transfer work remain planned.
 
+## Phase 10 - Secondary practice locations (next implementation step)
+
+Import the `pl_pfile` supplemental CSV supplied in monthly and weekly dissemination
+archives. This contains non-primary practice locations; primary practice addresses
+remain in provider details. Create a new related Dev table, provisionally named
+`dedup.NPPES_Practice_Locations`, with one row per location and an NPI link to the
+provider. NPI alone cannot be the table's primary key because providers may have
+multiple locations. Final keys, staging, backup, and migration design are pending.
+
+Retain every source field unchanged, including address lines, city, state, country,
+postal code, telephone, telephone extension, and fax. Keep these as appropriate
+text fields to preserve leading zeroes. Add three separate derived columns:
+
+| Raw source value | Additional cleaned value | Planned rule |
+| --- | --- | --- |
+| Postal code | ZIP5 | For recognized U.S. addresses, accept a five-digit ZIP or valid nine-digit ZIP+4 (with or without its hyphen); store the first five digits as text. |
+| Telephone | TelephoneFormatted | Format a valid ten-digit U.S. number as `XXX-XXX-XXXX`; retain the telephone extension separately. |
+| Fax | FaxFormatted | Format a valid ten-digit U.S. number as `XXX-XXX-XXXX`. |
+
+Do not overwrite raw values or force international, malformed, or ambiguous values
+into U.S. formats. Leave the derived value NULL when normalization is not possible
+and record a validation status or reason; distinguish blank values from invalid
+ones. Define handling of country-code prefixes and blank country codes during
+implementation, with representative source examples and regression tests.
+
+Before live loading, verify the supplemental files' monthly/weekly coverage and
+their behavior for deleted locations, deactivated providers, and providers whose
+location list becomes empty. Specify reconciliation rules so weekly changes do
+not create duplicate or stale locations, and preserve existing provider details.
+Include transactional loading, verification, recoverable backups, release history,
+and audit timestamps in the implementation design.
+
+This is a roadmap addition only. No practice-location table has been created and
+no PL records have been imported.
+
 ## Branches
 
 Use `main` for verified milestones and `development` for ongoing work. See [AGENTS.md](AGENTS.md) for push and merge permissions.
