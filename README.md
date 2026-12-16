@@ -13,7 +13,7 @@
 | 7. Preserve deactivated provider details | **Complete** | Preserve existing provider details when an NPI deactivates, apply its deactivation information, and handle reactivation. |
 | 8. Weekly incremental updates | **Complete** | Discover and process weekly releases in order, track their coverage, and coordinate them with the monthly baseline. |
 | 9. Import all provider columns | **Complete** | Import all 330 main-provider CSV columns, expand the final and staging schemas, and verify wider imports and backups. |
-| 10. Completion notifications | **Planned - next implementation step** | Send approved success, failure, and warning notifications through the company Teams workflow. |
+| 10. Completion notifications | **In progress** | Send approved success, failure, and warning notifications through the company Teams workflow. |
 | 11. Secondary practice locations | Planned | Import the PL supplemental file into a new related table, preserve raw values, and add cleaned ZIP, telephone, and fax columns. |
 
 ## Provider audit timestamps
@@ -195,9 +195,64 @@ The Dev migration added 215 nullable fields to each provider-details table. Veri
 
 The December monthly import populated the expanded fields for active providers. Full verification compared all 330 source fields against the effective values in all 9,953,620 final provider records, with zero differences. Weekly imports populate only the NPIs in those updates. Deactivated providers retain prior details, including unknown values; previously suppressed details require an earlier source or backup.
 
-## Phase 10 - Completion notifications (next implementation step)
+## Phase 10 - Completion notifications (in progress)
 
 Add success, failure, and warning notifications through the IT-provided Teams workflow. Read the webhook URL from `NPPES_TEAMS_WEBHOOK`, available to the scheduled task account; never store it in source code or logs. Confirm recipients and the workflow payload before live testing.
+
+The runner now queues a success card after each monthly or weekly promotion returns
+from its committed transaction. Cards include the release, processed record count,
+server, UTC timestamp, and event ID. Held monthly snapshots generate a warning;
+unsuccessful runs generate a failure with recovery guidance. Ordinary unpublished
+days and already-completed releases produce no new notices. Failure notices are
+deduplicated per local calendar day; held-release warnings and success notices are
+deduplicated by release. Readiness-only checks send no notices.
+
+Pending and accepted notices are stored in `monthly-work/notifications.sqlite3`,
+excluded from Git. Pending deliveries retry at the next normal scheduled run and
+after new notices are queued. A notification failure leaves the import outcome
+unchanged. Keep this queue with the work-directory state and use the existing run
+lock; do not run independent notification senders concurrently. The workflow URL
+must use HTTPS on the approved Power Platform environment domain; redirects are
+rejected. The payload follows the IT-provided Adaptive Card envelope described in
+[Microsoft's Teams workflow documentation](https://learn.microsoft.com/en-us/connectors/teams/).
+
+For the unattended Windows account, configure the variable persistently (enter
+the secret through a masked prompt rather than pasting it into command history):
+
+```powershell
+$teamsSecret = Read-Host 'Teams workflow URL' -AsSecureString
+$teamsCredential = [System.Net.NetworkCredential]::new('', $teamsSecret)
+[Environment]::SetEnvironmentVariable('NPPES_TEAMS_WEBHOOK', $teamsCredential.Password, 'User')
+Remove-Variable teamsSecret, teamsCredential
+```
+
+Run this under the scheduled account. A user environment variable is persistent
+but is not encrypted secret storage; apply your IT account/access policy. Refresh
+the scheduled account's logon session before testing so unattended processes see
+the variable. The URL is never committed or logged by the sender. The workflow
+determines the approved channel and recipients; there are no recipient overrides.
+
+After configuring the variable, explicitly send a test without accessing CMS or SQL:
+
+```powershell
+& .\.venv\Scripts\python.exe -B run_monthly_nppes.py --test-notification
+```
+
+This sends a labeled test card and also retries pending notices. Exit 0 means the
+test request was accepted; exit 1 means it is still pending. Confirm the card in
+the approved Teams channel before enabling production notices. Each explicit test
+has a unique ID, so repeating the command creates another test message.
+
+Local mocked tests cover the card, pending retries, duplicate prevention, secret-safe
+errors, endpoint validation, redirect rejection, and post-processing success.
+On December 16, 2026, the local test was accepted by the workflow and its labeled
+test card was confirmed visible in the approved Teams channel. All 38 local tests
+passed. Server deployment, a server delivery test, and an automated import notice
+remain pending, so phase 10 stays in progress. HTTP acceptance confirms the workflow accepted the request,
+not that a person received it. A crash after delivery but before recording acceptance
+can duplicate a notice; a crash between SQL commit and queuing can miss one.
+Resolve uncertain outcomes using SQL history and the queue rather than rerunning
+an import to obtain a notification.
 
 ## Phase 11 - Secondary practice locations
 

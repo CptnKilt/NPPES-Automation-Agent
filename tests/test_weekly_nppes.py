@@ -29,6 +29,11 @@ def listing():
 
 
 class WeeklyTests(unittest.TestCase):
+    def setUp(self):
+        sender = patch("teams_notifications.send")
+        sender.start()
+        self.addCleanup(sender.stop)
+
     def test_december_weekly_continues_from_november_and_does_not_repeat(self):
         with TemporaryDirectory() as folder:
             args = SimpleNamespace(work_dir=Path(folder), resume=False)

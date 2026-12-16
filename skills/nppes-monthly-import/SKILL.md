@@ -41,6 +41,17 @@ Record every weekly import in history with its actual source URL. Back up the pr
 
 ## Notifications
 
+The runner uses the approved Teams workflow configured in `NPPES_TEAMS_WEBHOOK`
+for the scheduled account. Never embed its URL in code, commits, or logs. Queue
+notices in the ignored work-directory `notifications.sqlite3`; retry pending
+delivery under the existing run lock without repeating SQL processing. The
+`--test-notification` mode explicitly sends a labeled test without contacting CMS
+or SQL; it also retries pending notices. Readiness checks send no notices.
+Normal unpublished days stay quiet. Success and held-release notices are keyed
+by release; failure notices are limited to one per local day. A notification
+failure must not change the SQL job result. Workflow acceptance is not proof of
+delivery to the channel; validate a visible test card during deployment.
+
 - Use the configured channel and approved recipient list. Send **NPPES tables updated — <Month Year>** after confirming the SQL transaction committed. Include completion time and the committed row count.
 - Send **NPPES load issue — <Month Year>** for a listing error, a blocked download destination, a failed download after its daily attempts are exhausted, or a validation, staging, backup, or promotion failure. Include the failed step, a brief error summary, and whether the next check is scheduled or recovery requires an operator. Omit credentials and provider records.
 - Keep normal waiting days quiet. If an unreachable-site threshold is configured, send one alert per consecutive failure streak and reset the streak when the listing is reachable. Track sent notices so a restart does not resend the same outcome.
