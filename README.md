@@ -247,8 +247,18 @@ Local mocked tests cover the card, pending retries, duplicate prevention, secret
 errors, endpoint validation, redirect rejection, and post-processing success.
 On December 16, 2026, the local test was accepted by the workflow and its labeled
 test card was confirmed visible in the approved Teams channel. All 38 local tests
-passed. Server deployment, a server delivery test, and an automated import notice
-remain pending, so phase 10 stays in progress. HTTP acceptance confirms the workflow accepted the request,
+passed. The server was updated from main, and its direct notification test returned
+exit code 0 with a test card showing the server name confirmed in Teams.
+
+A separate on-demand scheduled test using the import task's Windows account and
+Python executable also passed: task state Ready, LastTaskResult 0, and a new test
+card confirmed in Teams. This verifies that the scheduled account can access the
+saved webhook and deliver notifications. These tests did not run an import.
+
+Phase 10 remains **In progress** until the first success notification from an
+actual automated monthly or weekly import is confirmed in Teams. Leave the normal
+import schedule enabled; do not rerun an already committed release just to obtain
+a notification. HTTP acceptance alone confirms the workflow accepted the request,
 not that a person received it. A crash after delivery but before recording acceptance
 can duplicate a notice; a crash between SQL commit and queuing can miss one.
 Resolve uncertain outcomes using SQL history and the queue rather than rerunning
@@ -379,7 +389,7 @@ The full December verification completed successfully (`passed: true`, no differ
 | New providers | 11,047, including 9 already deactivated |
 | Release coordination | Five weekly history entries verified; December coverage through December 13 |
 
-The verifier finished and released its database read locks. It performs no database writes. Phase 10 (completion notifications) is the next implementation step; phase 11 secondary practice locations and the deferred backup-transfer work remain planned.
+The verifier finished and released its database read locks. It performs no database writes. Phase 10 (completion notifications) is deployed and awaiting verification of the first automated import notification; phase 11 secondary practice locations and the deferred backup-transfer work remain planned.
 
 ## Branches
 
