@@ -16,6 +16,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError, URLError
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from uuid import uuid4
 
 from download_nppes import download_archive, fetch_archive_links, is_valid_archive
 from inspect_nppes import ProviderRecordError, open_provider_csv
@@ -23,6 +24,7 @@ from migrate_provider_columns import validate_provider_columns
 from promote_nppes import DETAIL_TARGET, HISTORY_TABLE, REFERENCE_TARGET, promote
 from stage_nppes import DETAIL_TABLE, REFERENCE_TABLE, StagingOccupiedError, stage_records, write_rejection_report
 from test_database import connection_string
+from teams_notifications import flush, notify
 
 
 WORK_DIR = Path(__file__).resolve().parent / "monthly-work"
@@ -269,6 +271,9 @@ def run(args, state_path: Path, now) -> int:
             save_state(state_path, state)
             LOG.warning("%s monthly import held: snapshot predates committed weekly coverage; "
                         "weekly processing may continue. Operator review required.", period)
+            notify(args.work_dir, f"held:{archive.name}", "Warning",
+                   f"Monthly release {archive.name} predates committed weekly coverage. "
+                   "No monthly changes were applied. Operator review required; weekly checks may continue.")
             return 0
     state["status"] = "processing"
     save_state(state_path, state)
@@ -280,6 +285,8 @@ def run(args, state_path: Path, now) -> int:
         LOG.error("%s import failed (%s)", period, error_summary(error))
         return 1
 
+    notify(args.work_dir, f"committed:{archive.name}", "Success",
+           f"Monthly release {archive.name} committed {count:,} provider records to both final tables.")
     save_state(state_path, {"period": period, "status": "complete"})
     LOG.info("%s tables updated; committed %d provider records", period, count)
     return 0
@@ -296,6 +303,8 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true", help="Retry an interrupted current-month import.")
     mode.add_argument("--readiness-only", action="store_true", help="Check CMS and Dev with read-only requests.")
+    mode.add_argument("--test-notification", action="store_true",
+                      help="Send an explicit Teams test card without contacting CMS or SQL Server.")
     args = parser.parse_args()
     try:
         eastern = ZoneInfo("America/New_York")
@@ -316,17 +325,31 @@ def main() -> int:
             LOG.info("Another run owns the monthly work directory lock.")
             return 0
         try:
+            if args.test_notification:
+                accepted = notify(args.work_dir, f"test:{uuid4().hex}", "Warning",
+                                  "NPPES notification connection test. No import was started or database changed.")
+                return 0 if accepted else 1
             if args.readiness_only:
                 return check_readiness(args, datetime.now(eastern))
+            flush(args.work_dir)
             now = lambda: datetime.now(eastern)
             code = run(args, args.work_dir / "state.json", now)
             if code == 0 and args.include_weekly:
                 from weekly_nppes import run_weekly
 
-                return run_weekly(args, now)
+                code = run_weekly(args, now)
+            if code:
+                notify(args.work_dir, f"failure:{now().date().isoformat()}", "Failure",
+                       "Monthly/weekly check or import failed. Review monthly.log and rejection reports. "
+                       "Download checks retry the next day; interrupted processing requires operator review and --resume. "
+                       "Check SQL history before retrying an uncertain commit.")
             return code
         except Exception as error:
             LOG.error("Monthly job stopped (%s)", error_summary(error))
+            if not args.readiness_only:
+                notify(args.work_dir, f"failure:{datetime.now(eastern).date().isoformat()}", "Failure",
+                       f"Monthly/weekly job stopped ({type(error).__name__}). "
+                       "Review monthly.log and SQL history before recovery; processing may require --resume.")
             return 1
 
 

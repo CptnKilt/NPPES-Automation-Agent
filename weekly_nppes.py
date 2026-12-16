@@ -163,6 +163,9 @@ def run_weekly(args, now) -> int:
             save_state(state_path, state)
             LOG.error("%s weekly import failed (%s)", name, error_summary(error))
             return 1
+        from teams_notifications import notify
+        notify(args.work_dir, f"committed:{name}", "Success",
+               f"Weekly release {name} committed {count:,} provider records to both final tables.")
         LOG.info("%s weekly import committed (%d rows)", name, count)
         committed.add(name)
         rows.append((name, state["url"]))
