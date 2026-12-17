@@ -14,7 +14,7 @@
 | 8. Weekly incremental updates | **Complete** | Discover and process weekly releases in order, track their coverage, and coordinate them with the monthly baseline. |
 | 9. Import all provider columns | **Complete** | Import all 330 main-provider CSV columns, expand the final and staging schemas, and verify wider imports and backups. |
 | 10. Completion notifications | **In progress** | Send approved success, failure, and warning notifications through the company Teams workflow. |
-| 11. Backup archiving and database cleanup | **In progress - server deployment and live verification** | Export existing backup pairs to verified ZIPs, retain their original CMS archives together on the approved share, and delete only fully verified backup pairs. |
+| 11. Backup archiving and database cleanup | **In progress - server setup verified; first automated run pending** | Export existing backup pairs to verified ZIPs, retain their original CMS archives together on the approved share, and delete only fully verified backup pairs. |
 | 12. Secondary practice locations | Planned | Import the PL supplemental file into a new related table, preserve raw values, and add cleaned ZIP, telephone, and fax columns. |
 
 ## Provider audit timestamps
@@ -367,7 +367,9 @@ target is absent and both held objects retain their identities.
 The cleanup report is `reports/backup-cleanup-run.json`. After a successful commit,
 each related share folder receives `database-cleanup.json`; the original
 `verification.json` remains the immutable export-time receipt. No ZIP is deleted
-by cleanup. Automatic integration is implemented locally; server deployment and the first automated archive-and-cleanup run remain to be verified, so phase 11 stays in progress.
+by cleanup. Automatic integration is deployed and configured on the server; the
+first automated import/archive/cleanup run remains to be verified, so phase 11
+stays in progress.
 
 On December 17, 2026, the six archived sets passed fresh shared-file SHA-256 and
 receipt checks. The twelve historical tables passed current exact-count, schema,
@@ -438,8 +440,23 @@ cleanup-commit restart recovery without a second drop, pending-job recovery befo
 monthly/weekly dispatch, and rejection of unmanaged snapshots. PowerShell task
 registration passed syntax validation. A workstation probe confirmed read/write
 access to the approved share and a read-only query found no unmanaged backup
-tables. This does not replace server deployment or the first live automated
+tables. These checks do not replace the first live automated
 import/archive/cleanup verification; phase 11 remains in progress.
+
+On December 17, 2026, the server checkout was updated from main and the scheduled
+task was configured to use the project's virtual-environment Python and working
+directory, with `--backup-mode tables`, `--backup-share`, and `--include-weekly`.
+The destination is `\\files.medfax.com\Roster\NPPES_BKUPS`; its saved UNC argument
+was confirmed to have exactly two leading backslashes, and the path-access test
+returned True. The server readiness log at 08:23 Eastern reported share and CMS
+reachability, zero rows in both staging tables, seven history entries, and
+`Readiness checks passed`. The daily schedule remains 06:00 Eastern.
+
+Phase 11 remains **In Progress** until a new monthly or weekly release completes
+the automated import, full backup export/comparison, verified shared-file
+publication, and temporary-table cleanup. Confirm the durable job and cleanup
+receipt, the absence of that backup pair from Dev, and the success notification.
+Use that run's server timings before deciding whether to start earlier.
 
 ## Phase 12 - Secondary practice locations
 
@@ -544,7 +561,7 @@ The full December verification completed successfully (`passed: true`, no differ
 | New providers | 11,047, including 9 already deactivated |
 | Release coordination | Five weekly history entries verified; December coverage through December 13 |
 
-The verifier finished and released its database read locks. It performs no database writes. Phase 10 (completion notifications) is deployed and awaiting verification of the first automated import notification; phase 11 backup archiving is awaiting server deployment and live verification, and phase 12 secondary practice locations remains planned.
+The verifier finished and released its database read locks. It performs no database writes. Phase 10 (completion notifications) is deployed and awaiting verification of the first automated import notification; phase 11 server setup is verified and awaiting the first automated import/archive/cleanup verification, and phase 12 secondary practice locations remains planned.
 
 ## Branches
 
