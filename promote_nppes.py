@@ -123,6 +123,7 @@ def upsert(cursor, staging: str, target: str, fields: dict[str, str], timestamp:
 def promote(
     connection, expected_rows: int, backup_label: str | None, backup_dir: Path,
     source_url: str | None, backup_mode: str, *, clear_staging: bool = False,
+    before_commit=None,
 ) -> None:
     try:
         with closing(connection.cursor()) as cursor:
@@ -160,6 +161,10 @@ def promote(
                 if clear_staging:
                     cursor.execute(f"TRUNCATE TABLE {DETAIL_TABLE}")
                     cursor.execute(f"TRUNCATE TABLE {REFERENCE_TABLE}")
+                if before_commit is not None:
+                    if backup_mode != "tables":
+                        raise ValueError("Durable backup jobs require table snapshot mode")
+                    before_commit(cursor, snapshots)
         if backup_label is not None:
             connection.commit()
         else:

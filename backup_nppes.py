@@ -13,7 +13,8 @@ DEFAULT_BACKUP_DIR = Path(__file__).resolve().parent / "backups"
 
 
 def write_table_backup(cursor, tables: tuple[str, ...], label: str) -> tuple[str, ...]:
-    created = datetime.now(UTC)
+    # Snapshot/history ordering must use the database clock, not a client VM clock.
+    created = cursor.execute("SELECT SYSUTCDATETIME()").fetchone()[0]
     expected = {
         table: cursor.execute(
             f"SELECT COUNT_BIG(*) FROM {table} WITH (TABLOCKX, HOLDLOCK)"
