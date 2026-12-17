@@ -76,6 +76,14 @@ def check_readiness(args, today: datetime) -> int:
     import pyodbc
 
     ready = True
+    if args.backup_mode == "tables":
+        from backup_jobs import storage_root
+        try:
+            storage_root(args)
+            LOG.info("Backup share is reachable; normal runs also check read/write access.")
+        except Exception as error:
+            LOG.error("Backup share readiness failed (%s)", type(error).__name__)
+            ready = False
     try:
         links = fetch_archive_links()
         period = today.year, today.month
@@ -119,6 +127,11 @@ def check_readiness(args, today: datetime) -> int:
                         LOG.error("Reconcile existing staging before enabling the import.")
                         ready = False
             if args.backup_mode == "tables":
+                try:
+                    cursor.execute("SELECT TOP (1) row_count, reserved_page_count FROM sys.dm_db_partition_stats").fetchall()
+                except pyodbc.Error as error:
+                    LOG.error("Backup metadata inventory permission failed (%s)", type(error).__name__)
+                    ready = False
                 permissions = cursor.execute("""
                     SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'CREATE TABLE'),
                            HAS_PERMS_BY_NAME('dedup', 'SCHEMA', 'ALTER')
@@ -201,21 +214,48 @@ def acquire_archive(args, state_path: Path, state: dict, today: datetime, now, s
 
 def process_release(args, settings: str, archive: Path, url: str, backup_label: str) -> int:
     import pyodbc
+    from backup_jobs import enabled, prepare_job, record_import_timing
+
+    if args.backup_mode == "tables" and not getattr(args, "backup_share", None):
+        raise JobError("Table backup mode requires --backup-share or NPPES_BACKUP_SHARE.")
+    finish_backup_jobs(args, settings)
+    import_timing = {"started_utc": datetime.now(UTC).isoformat()}
+    prepared = []
+    def before_commit(cursor, snapshots):
+        prepared.append(prepare_job(args, cursor, snapshots, archive, url, backup_label, count, import_timing))
 
     try:
         with closing(pyodbc.connect(settings, timeout=10, autocommit=False)) as connection:
             try:
+                started = time.perf_counter()
                 with open_provider_csv(archive) as (member, _, records):
                     count = stage_records(connection, records)
+                import_timing["staging_seconds"] = round(time.perf_counter() - started, 3)
+                started = time.perf_counter()
                 promote(connection, count, backup_label, args.work_dir / "backups",
-                        url, args.backup_mode, clear_staging=True)
+                        url, args.backup_mode, clear_staging=True, before_commit=before_commit if enabled(args) else None)
+                import_timing["promotion_and_snapshot_seconds"] = round(time.perf_counter() - started, 3)
             except BaseException:
                 connection.rollback()
                 raise
     except ProviderRecordError as error:
         LOG.info("Rejection report: %s", write_rejection_report(archive, member, error))
         raise
+    if prepared:
+        try:
+            record_import_timing(prepared[0], import_timing)
+        except (OSError, ValueError, TypeError):
+            LOG.warning("Import committed; timing update unavailable. Durable backup job will still be reconciled.")
+    finish_backup_jobs(args, settings)
     return count
+
+
+def finish_backup_jobs(args, settings):
+    from backup_jobs import BackupArchiveError, drain_backup_jobs
+    try:
+        drain_backup_jobs(args, settings)
+    except BackupArchiveError as error:
+        raise JobError(str(error)) from None
 
 
 def run(args, state_path: Path, now) -> int:
@@ -297,6 +337,9 @@ def main() -> int:
     parser.add_argument("--work-dir", type=Path, default=WORK_DIR)
     parser.add_argument("--sql-server", help="SQL Server hostname, or set NPPES_SQL_SERVER.")
     parser.add_argument("--backup-mode", choices=("zip", "tables"), default="zip")
+    parser.add_argument("--backup-share", type=Path,
+                        default=Path(os.environ["NPPES_BACKUP_SHARE"]) if os.environ.get("NPPES_BACKUP_SHARE") else None,
+                        help="Verified archive destination for automatic table-backup cleanup, or NPPES_BACKUP_SHARE.")
     parser.add_argument("--initial-backup-label", help="Prior release label if import history is empty.")
     parser.add_argument("--include-weekly", action="store_true",
                         help="Process weekly updates using the latest committed monthly baseline.")
@@ -306,6 +349,7 @@ def main() -> int:
     mode.add_argument("--test-notification", action="store_true",
                       help="Send an explicit Teams test card without contacting CMS or SQL Server.")
     args = parser.parse_args()
+    args.work_dir = args.work_dir.resolve()
     try:
         eastern = ZoneInfo("America/New_York")
     except ZoneInfoNotFoundError:
@@ -324,14 +368,20 @@ def main() -> int:
         except OSError:
             LOG.info("Another run owns the monthly work directory lock.")
             return 0
+        run_started = time.perf_counter()
         try:
             if args.test_notification:
                 accepted = notify(args.work_dir, f"test:{uuid4().hex}", "Warning",
                                   "NPPES notification connection test. No import was started or database changed.")
                 return 0 if accepted else 1
+            if args.backup_mode == "tables" and not args.backup_share:
+                raise JobError("Table backups require --backup-share or NPPES_BACKUP_SHARE before imports can run.")
+            if args.backup_share and args.backup_mode != "tables":
+                raise JobError("Shared table-backup archiving requires --backup-mode tables.")
             if args.readiness_only:
                 return check_readiness(args, datetime.now(eastern))
             flush(args.work_dir)
+            finish_backup_jobs(args, sql_settings(args))
             now = lambda: datetime.now(eastern)
             code = run(args, args.work_dir / "state.json", now)
             if code == 0 and args.include_weekly:
@@ -351,6 +401,8 @@ def main() -> int:
                        f"Monthly/weekly job stopped ({type(error).__name__}). "
                        "Review monthly.log and SQL history before recovery; processing may require --resume.")
             return 1
+        finally:
+            LOG.info("NPPES run duration: %.1f minutes", (time.perf_counter() - run_started) / 60)
 
 
 if __name__ == "__main__":

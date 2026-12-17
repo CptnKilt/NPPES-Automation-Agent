@@ -10,6 +10,7 @@ description: Run the NPPES Automation Agent's monthly CMS release check and SQL 
 - Configure the daily check time in Eastern time and a work directory for archives, durable state, and logs. The November rehearsal used about 1.1 GB of disk for the ZIP and streamed the provider CSV directly from it. Allow space for downloads and any local ZIP backups.
 - Configure the SQL Server connection using the project's existing authentication setup. Limit database operations to the configured NPPES staging, final, history, and backup objects. Load the connection settings at runtime and keep credentials out of the skill, logs, and notices.
 - Configure the backup mode, notification channel, and approved recipient list. If operators want an alert for consecutive days when the CMS listing cannot be reached, configure a threshold in days. Leave that alert disabled by default.
+- For scheduled table mode, require `--backup-share` or `NPPES_BACKUP_SHARE` pointing to the approved UNC destination. Do not import another release while a prior archive/cleanup job is pending or unmanaged backup tables exist. Do not use local-only ZIP mode as a fallback for the scheduled shared-storage workflow.
 
 ## Run schedule
 
@@ -31,13 +32,32 @@ description: Run the NPPES Automation Agent's monthly CMS release check and SQL 
 3. Back up both final tables using the configured backup mode. Promote validated rows into `dedup.NPPES_Reference` and `dedup.NPPES_Provider_Details`. Verify promotion, record the release in `dedup.NPPES_Import_History`, and truncate both staging tables before committing the transaction.
 4. Treat a release already recorded in import history as complete. If a connection fails around commit, check history before retrying or sending a success notice.
 
+Before promotion commits, persist the exact created snapshot pair, object
+identities, incoming release/count/URL, prior label, and original CMS fingerprint
+under the work directory's `backup-jobs`. Failure to save that journal rolls back
+the promotion. After commit, finish its verified ZIP export and shared-file copy,
+compare all historical fields and NPI sets, recheck shared checksums and current
+schema/count/identity, then delete only that pair transactionally. Confirm absence
+from a fresh connection before allowing another release. Keep the original CMS
+ZIP, database ZIP, and receipts together. Never delete those files during cleanup.
+
+Resume pending jobs before the monthly-complete shortcut or weekly dispatch.
+Use history to distinguish an uncommitted rolled-back job from a committed import;
+never reload a committed release just to retry its backup. A crash after cleanup
+commit is recovered by checking the verified archive and source-object absence.
+Retain an unverified pair and stop further imports on failure. Do not sweep
+unmanaged or legacy snapshots into automatic deletion. Send the existing success
+event after archiving and cleanup, using the same release event ID to avoid repeats.
+Record per-step timings and total invocation duration; change the scheduled start
+time only after David chooses one based on actual server measurements.
+
 For existing NPIs that deactivate, preserve provider details while applying the supplied deactivation date and reason. Retain the previous reason when the source omits it. A later reactivation date allows normal provider updates again. Use the promotion script's effective-value comparison so unchanged deactivation records retain their update timestamps.
 
 ## Weekly updates
 
-Enable weekly imports only through the runner's `--include-weekly` option. After the current month's baseline is complete, use its provider CSV end date and committed weekly history to establish coverage. Select Version 2 weekly ZIPs linked from the official CMS listing, process the eligible date ranges oldest first, and stop on a coverage gap. Apply the same host and redirect boundary to each selected weekly ZIP. The monthly and weekly workflows share the daily CMS attempt budget and run lock.
+Enable weekly imports only through the runner's `--include-weekly` option. Use the latest committed monthly baseline's provider CSV end date and committed weekly history to establish coverage, including across calendar-month boundaries. Select Version 2 weekly ZIPs linked from the official CMS listing, process the eligible date ranges oldest first, and stop on a coverage gap. Apply the same host and redirect boundary to each selected weekly ZIP. The monthly and weekly workflows share the daily CMS attempt budget and run lock. Finish a release's backup job before starting the next weekly release.
 
-Record every weekly import in history with its actual source URL. Back up the prior final tables, apply the Phase 7 deactivation preservation rule, and truncate staging in the promotion transaction. If a monthly snapshot is older than a committed weekly update, stop for operator review before promotion. Weekly processing remains active after the month's baseline is complete and waits for the next month's baseline when the month changes.
+Record every weekly import in history with its actual source URL. Back up the prior final tables, apply the Phase 7 deactivation preservation rule, and truncate staging in the promotion transaction. If a monthly snapshot is older than a committed weekly update, hold it for operator review before promotion while weekly processing may continue from the latest valid committed baseline.
 
 ## Notifications
 

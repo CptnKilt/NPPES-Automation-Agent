@@ -14,7 +14,8 @@
 | 8. Weekly incremental updates | **Complete** | Discover and process weekly releases in order, track their coverage, and coordinate them with the monthly baseline. |
 | 9. Import all provider columns | **Complete** | Import all 330 main-provider CSV columns, expand the final and staging schemas, and verify wider imports and backups. |
 | 10. Completion notifications | **In progress** | Send approved success, failure, and warning notifications through the company Teams workflow. |
-| 11. Secondary practice locations | Planned | Import the PL supplemental file into a new related table, preserve raw values, and add cleaned ZIP, telephone, and fax columns. |
+| 11. Backup archiving and database cleanup | **In progress - server deployment and live verification** | Export existing backup pairs to verified ZIPs, retain their original CMS archives together on the approved share, and delete only fully verified backup pairs. |
+| 12. Secondary practice locations | Planned | Import the PL supplemental file into a new related table, preserve raw values, and add cleaned ZIP, telephone, and fax columns. |
 
 ## Provider audit timestamps
 
@@ -135,18 +136,18 @@ On the intended Windows host, install the dependencies in the project virtual en
 
 ```powershell
 python -m pip install pyodbc tzdata
-.\register_monthly_task.ps1 -SqlServer 'your-sql-server-hostname' -BackupMode tables -ReadinessOnly
+.\register_monthly_task.ps1 -SqlServer 'your-sql-server-hostname' -BackupMode tables -BackupShare '\\files.medfax.com\Roster\NPPES_BKUPS' -IncludeWeekly -ReadinessOnly
 ```
 
 Review the readiness task's last run result and `monthly-work/monthly.log`. Exit code 0 indicates the CMS and Dev checks passed. Exit code 1 indicates a deployment blocker. To repeat the test, start the existing `NPPES Monthly Import Readiness` task from Task Scheduler. After the checks pass, register the daily task:
 
 ```powershell
-.\register_monthly_task.ps1 -CheckTime '06:00' -SqlServer 'your-sql-server-hostname' -BackupMode tables
+.\register_monthly_task.ps1 -CheckTime '06:00' -SqlServer 'your-sql-server-hostname' -BackupMode tables -BackupShare '\\files.medfax.com\Roster\NPPES_BKUPS' -IncludeWeekly
 ```
 
 Before enabling the schedule, reconcile any staging rows left by earlier manual imports. The automated loader starts with empty staging. It loads and validates the release, backs up both final tables, promotes the rows, records import history, and truncates both staging tables before committing the SQL transaction. If any step fails, SQL Server rolls back the transaction. The scheduled account needs `ALTER` on both staging tables, plus the existing load, promotion, and backup permissions. If import history is empty, pass `--initial-backup-label` on the first live run to identify the data being backed up.
 
-Review `monthly-work/monthly.log`, `monthly-work/state.json`, and Task Scheduler's last run result. A processing failure requires operator review. After resolving the issue, rerun `python run_monthly_nppes.py --resume` with the same SQL Server, backup mode, and work directory. The runner checks committed import history before retrying. Rejected CSV records are recorded under `reports/`. Outbound notices remain phase-ten work.
+Review `monthly-work/monthly.log`, `monthly-work/state.json`, and Task Scheduler's last run result. A processing failure requires operator review. After resolving the issue, rerun `python run_monthly_nppes.py --resume` with the same SQL Server, backup mode, and work directory. The runner checks committed import history before retrying. Rejected CSV records are recorded under `reports/`. Teams notices are implemented in phase 10; the first automated-import delivery remains to be verified.
 
 A one-time Task Scheduler test on the development PC launched Python 3.14.4 under the intended Windows account, reached the CMS listing, and wrote a local readiness log. Before the one-time Dev staging cleanup, the November history entry and staged NPIs were checked against the final tables. A fresh connection verified that both staging tables were empty and November history remained intact. The follow-up readiness check passed on the PC. Server readiness subsequently passed. The December 14 scheduled import completed successfully (Task Scheduler result 0), committing 9,953,620 records at 08:39 Eastern after starting at 06:00. Both staging tables were empty afterward, and the December history row matched the count and CMS source URL.
 
@@ -264,7 +265,183 @@ can duplicate a notice; a crash between SQL commit and queuing can miss one.
 Resolve uncertain outcomes using SQL history and the queue rather than rerunning
 an import to obtain a notification.
 
-## Phase 11 - Secondary practice locations
+## Phase 11 - Backup archiving and database cleanup (in progress)
+
+Retain the original CMS monthly and weekly ZIP downloads unchanged, separately
+from ZIP exports of database snapshots. The scheduled runner currently keeps
+source archives in `monthly-work/archives`; database ZIP exports use
+`monthly-work/backups` when ZIP mode is enabled. Source archives are not deleted
+after import. They include supplemental CSVs and documentation that database
+exports do not replace.
+
+In this phase, keep one related folder per monthly or weekly
+import under the configured backup share. Each folder contains the original CMS
+ZIP, the related pre-import database-backup ZIP, and a verification manifest;
+do not split these into separate category folders. The manifest must identify
+the incoming release and the prior release represented by the database backup,
+along with row counts and checksums. Verify destination checksums and retain the
+original source filenames. Export and verify existing
+database backup-table pairs before considering their deletion. Successful export,
+transfer, or database-table cleanup must not trigger deletion of CMS source ZIPs.
+Any future local or shared source-archive retention/deletion policy requires
+separate agreement. Keep share configuration outside source code. The inventory,
+export/verification, and separate explicitly authorized cleanup tools are
+implemented. The exporter never deletes SQL tables; cleanup requires a completed
+export report and a separate `cleanup_nppes_backups.py --apply` run.
+
+The approved destination is `\\files.medfax.com\Roster\NPPES_BKUPS`, replacing the previously discussed Scraper share. Supply the destination through runtime configuration during implementation.
+
+Each database ZIP will contain Reference and Provider Details JSON Lines exports plus a manifest with historical column definitions, release labels, counts, timestamps, and checksums. Stream the existing backup tables in batches; do not substitute current final-table rows. Read the ZIP back and compare every value, exact row counts, and unique NPIs under a consistent read before publishing. Copy both the database ZIP and the unchanged incoming CMS ZIP into one related release/import folder on the share, verify destination checksums, and record verification before deleting only the exact matching backup pair. Missing originals, ambiguous history, verification failures, or inaccessible storage block deletion. Prevent concurrent application imports and changes during verification and deletion.
+
+Use the read-only inventory on each machine holding archives:
+
+```powershell
+& .\.venv\Scripts\python.exe -B inventory_nppes_backups.py --sql-server your-sql-server-hostname
+```
+
+Repeat `--archive-dir <path>` to scan additional locations, including the approved share. The ignored report is `reports/backup-archive-inventory.json`. Matching uses the backup label and UTC suffix against import-history timestamps; these are candidates for review, not proof of contents or permission to delete. Files are inventoried by filename and size only. A workstation scan does not establish what is retained on the server.
+
+The December 16 inventory found seven complete backup pairs (14 tables), about
+43 GB reserved in Dev. Six pairs have candidate incoming imports consistent with
+their prior-release labels and UTC timestamps. The oldest pair, labeled `2026-11`,
+predates the first history entry and remains held for operator review.
+
+| Incoming release candidate | Original CMS ZIP found on workstation/share scan | Association |
+| --- | --- | --- |
+| November monthly | Yes | Initial `2026-11` snapshot requires review |
+| Weekly November 2–8 | Yes, rehearsal folder | Label and history candidate |
+| Weekly November 9–15 | Yes, rehearsal folder | Label and history candidate |
+| Weekly November 16–22 | Yes, server original copied to shared inbox | Label and history candidate |
+| Weekly November 23–29 | Yes, server original copied to shared inbox | Label and history candidate |
+| Weekly November 30–December 6 | Yes, server original copied to shared inbox | Label and history candidate |
+| December monthly | Yes | Label and history candidate |
+
+The initial Roster scan found no CMS ZIPs. A subsequent server inventory located all five required weekly ZIPs, and the operator copied all seven retained monthly/weekly originals to the destination share's `_cms-inbox` without failures. Server originals remain intact. Filename/size inventory alone does not establish integrity; the export preflight checks ZIP CRCs, provider headers, and SHA-256 hashes.
+
+Run `archive_nppes_backups.py` first without `--apply` to check all supplied CMS
+ZIPs and revalidate backup associations. Add `--apply` to export and publish the
+six normal matched pairs; the initial `2026-11` pair is excluded automatically.
+Supply `--cms-dir`, `--destination`, and `--sql-server` at runtime. Optional
+`--only-suffix` selects one normal matched pair for recovery; it cannot authorize
+an ambiguous initial snapshot.
+
+The exporter uses shared table locks during each pair's export and independent
+comparison, blocking concurrent imports while those reads are in progress.
+Historical SQL column metadata is captured in the manifest. Temporal values are
+converted to full-precision SQL ISO strings before crossing ODBC, preserving
+all seven fractional digits of `datetime2(7)`. Local JSON Lines exports are read
+back into a temporary disk-based cache, then every value is compared with a
+second database scan. Exact counts, NPI uniqueness, matching NPI sets, ZIP CRCs,
+and uncompressed member SHA-256 hashes must all pass.
+
+Each related destination folder contains the original incoming CMS ZIP,
+`prior-database-backup.zip` (both historical tables and `manifest.json`), and
+`verification.json`. Shared artifacts are copied into an unpublished temporary
+folder, read back for SHA-256 comparison, and renamed to the final import folder
+only after every check succeeds. Existing final folders are never overwritten.
+Local temporary data is removed after each pair; failed partial share folders
+remain unpublished for inspection. Progress and the ignored aggregate report
+must be checked before concluding that a pair is safely archived. No SQL tables
+are deleted by this exporter.
+
+On December 16 the seven copied CMS ZIPs passed CRC, provider-header, and SHA-256
+preflight checks. The six-pair export run finished successfully at 02:50 Eastern
+on December 17. All six pairs passed full field comparisons, exact row counts,
+unique/matching NPIs, and shared-copy checksums. The oldest `2026-11` pair remains
+excluded. Check
+`reports/backup-archiving-run.json` for per-pair receipts and the final `complete`
+flag, and `reports/backup-archiving-progress.log` for live row counts. The separate
+hidden worker is identified by `reports/backup-archiving-worker.pid`; keep this
+workstation awake and connected to the VPN and share while it runs. Code changes
+and tests remain local until reviewed and published.
+
+The cleanup tool rereads each shared receipt and rehashes both archived ZIPs
+before touching SQL. It limits its target list to the exact completed export
+pairs, always excluding the initial `2026-11` pair. It then locks those historical
+tables, verifies current exact counts, schemas, object identities and import
+history, and rejects dependent foreign keys. All target tables are dropped in a
+single transaction; a failure rolls back the deletion. Final/staging tables and
+import history are never deletion targets. A fresh connection checks that every
+target is absent and both held objects retain their identities.
+
+The cleanup report is `reports/backup-cleanup-run.json`. After a successful commit,
+each related share folder receives `database-cleanup.json`; the original
+`verification.json` remains the immutable export-time receipt. No ZIP is deleted
+by cleanup. Automatic integration is implemented locally; server deployment and the first automated archive-and-cleanup run remain to be verified, so phase 11 stays in progress.
+
+On December 17, 2026, the six archived sets passed fresh shared-file SHA-256 and
+receipt checks. The twelve historical tables passed current exact-count, schema,
+and identity checks and were removed in one committed transaction at about
+07:29 Eastern. A fresh connection verified all twelve targets absent and both
+oldest `2026-11` objects still present with unchanged identities. The cleanup
+report completed successfully, and all six related folders received cleanup
+markers. Original CMS files, database ZIPs, and export verification receipts were
+retained. The held pair was not exported or deleted by this operation.
+
+David subsequently reviewed the oldest `2026-11` pair and explicitly authorized
+discarding it because its original Details snapshot had only 116 columns and was
+no longer needed. The two November 10 rehearsal tables were deleted separately
+at about 07:41 Eastern on December 17 after their saved identities, 4/116-column
+schemas, and 9,891,116-row counts were checked. A fresh connection confirmed no
+NPPES backup tables remained. Original CMS ZIPs were retained. The separate audit
+record is `reports/legacy-backup-cleanup.json`.
+
+Future scheduled monthly and weekly imports use the temporary-pair workflow:
+
+1. Check that the configured UNC share is accessible for read/write, finish any
+   pending backup job, and reject unmanaged snapshots before loading another file.
+2. Load and promote the release with table snapshots, history, and staging cleanup
+   in one SQL transaction. Save a durable `monthly-work/backup-jobs/<release-and-snapshot>/job.json`
+   before commit, containing the exact snapshot names and object identities,
+   source archive fingerprint, prior label, and incoming release/count.
+3. Reconcile committed history, export that one prior-data pair, compare every
+   field under consistent read locks, and publish its ZIP with the unchanged
+   incoming CMS ZIP and verification receipt on the share.
+4. Rehash the published artifacts, check current schemas/counts/identities, delete
+   only that job's pair transactionally, and confirm absence from a fresh connection.
+5. Save the cleanup marker and job completion, then queue the normal success
+   notification. Only then process another monthly or weekly file.
+
+A successful workflow leaves no new backup tables in Dev. If storage or verification
+fails after SQL commit, retain that one pair and block further imports. The next
+normal scheduled invocation finishes the saved job before checking monthly state
+or weekly coverage, even if the release is already in SQL history. It never reloads
+that committed release to retry a backup. A job saved before an import that rolled
+back is marked rolled back without exporting, deleting, or sending success.
+If a crash occurs after cleanup committed, a retry rechecks the shared artifacts
+and confirms both source objects absent rather than dropping them a second time.
+Unexpected or unowned backups require operator review; they are never swept into
+a wildcard deletion. Original CMS ZIPs and published backups are never deleted.
+
+Configure `--backup-share` (or `NPPES_BACKUP_SHARE`) with
+`\\files.medfax.com\Roster\NPPES_BKUPS` and use `--backup-mode tables`.
+The registration helper now defaults to this managed table mode and requires a
+share. It updates an existing idle task with `-Force`; it refuses to update while
+the production task is running. Re-run the readiness and registration commands in
+phase 6 after deploying the reviewed code to the server. Readiness checks inspect
+share reachability and SQL metadata; normal runs also create and remove a unique
+small access-probe file. The existing 06:00 Eastern schedule is unchanged.
+The helper retains a 12-hour execution limit; an interrupted long catch-up run
+recovers its pending job on the next invocation before importing more releases.
+
+Timing is saved with each durable job: staging, promotion/snapshot creation, CMS
+integrity checks, export, field comparison, shared transfer, checksum recheck,
+and SQL cleanup. `monthly.log` also records total invocation duration. Per-step
+attempt records include failures; elapsed end-to-end time includes recovery waits
+and must not be confused with uninterrupted processing time. Use the first live
+server measurements to decide whether to move the daily start earlier than 06:00.
+No schedule change has been made solely from the workstation backfill timings.
+
+Local validation passed 75 regression tests, including pre-commit journal failure
+rollback, full export/field comparison before deletion, corrupted-value blocking,
+cleanup-commit restart recovery without a second drop, pending-job recovery before
+monthly/weekly dispatch, and rejection of unmanaged snapshots. PowerShell task
+registration passed syntax validation. A workstation probe confirmed read/write
+access to the approved share and a read-only query found no unmanaged backup
+tables. This does not replace server deployment or the first live automated
+import/archive/cleanup verification; phase 11 remains in progress.
+
+## Phase 12 - Secondary practice locations
 
 Import the `pl_pfile` supplemental CSV supplied in monthly and weekly dissemination
 archives. This contains non-primary practice locations; primary practice addresses
@@ -298,28 +475,6 @@ and audit timestamps in the implementation design.
 
 This is a roadmap addition only. No practice-location table has been created and
 no PL records have been imported.
-
-## Deferred backup-file transfer and cleanup
-
-Retain the original CMS monthly and weekly ZIP downloads unchanged, separately
-from ZIP exports of database snapshots. The scheduled runner currently keeps
-source archives in `monthly-work/archives`; database ZIP exports use
-`monthly-work/backups` when ZIP mode is enabled. Source archives are not deleted
-after import. They include supplemental CSVs and documentation that database
-exports do not replace.
-
-In the later backup-storage phase, keep one related folder per monthly or weekly
-import under the configured backup share. Each folder contains the original CMS
-ZIP, the related pre-import database-backup ZIP, and a verification manifest;
-do not split these into separate category folders. The manifest must identify
-the incoming release and the prior release represented by the database backup,
-along with row counts and checksums. Verify destination checksums and retain the
-original source filenames. Export and verify existing
-database backup-table pairs before considering their deletion. Successful export,
-transfer, or database-table cleanup must not trigger deletion of CMS source ZIPs.
-Any future local or shared source-archive retention/deletion policy requires
-separate agreement. Keep share configuration outside source code. This transfer
-and cleanup workflow is deferred; no database backup tables have been deleted.
 
 ## Read-only verification of phases 7-9
 
@@ -389,7 +544,7 @@ The full December verification completed successfully (`passed: true`, no differ
 | New providers | 11,047, including 9 already deactivated |
 | Release coordination | Five weekly history entries verified; December coverage through December 13 |
 
-The verifier finished and released its database read locks. It performs no database writes. Phase 10 (completion notifications) is deployed and awaiting verification of the first automated import notification; phase 11 secondary practice locations and the deferred backup-transfer work remain planned.
+The verifier finished and released its database read locks. It performs no database writes. Phase 10 (completion notifications) is deployed and awaiting verification of the first automated import notification; phase 11 backup archiving is awaiting server deployment and live verification, and phase 12 secondary practice locations remains planned.
 
 ## Branches
 
