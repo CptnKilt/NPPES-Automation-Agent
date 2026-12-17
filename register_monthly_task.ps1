@@ -6,8 +6,11 @@ param(
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._,\\-]*$')]
     [string]$SqlServer,
 
-    [ValidateSet('zip', 'tables')]
-    [string]$BackupMode = 'zip',
+    [ValidateSet('tables')]
+    [string]$BackupMode = 'tables',
+
+    [ValidatePattern('^\\\\[^"\r\n]+$')]
+    [string]$BackupShare = $env:NPPES_BACKUP_SHARE,
 
     [switch]$ReadinessOnly,
 
@@ -15,6 +18,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$productionTask = Get-ScheduledTask -TaskName 'NPPES Monthly Import' -ErrorAction SilentlyContinue
+if ($productionTask -and $productionTask.State -eq 'Running') {
+    throw 'Wait for the current import and backup workflow to finish before updating task registration.'
+}
 if ((Get-TimeZone).Id -ne 'Eastern Standard Time') {
     throw 'Register this daily task on a Windows host configured for Eastern time.'
 }
@@ -31,13 +38,20 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $arguments = '-B "{0}" --sql-server "{1}" --backup-mode {2}' -f $runner, $SqlServer, $BackupMode
+if ($BackupMode -eq 'tables' -and [string]::IsNullOrWhiteSpace($BackupShare)) {
+    throw 'Table backup mode requires -BackupShare or NPPES_BACKUP_SHARE to prevent snapshot accumulation.'
+}
+if (-not [string]::IsNullOrWhiteSpace($BackupShare)) {
+    if ($BackupMode -ne 'tables') { throw 'BackupShare requires BackupMode tables.' }
+    $arguments += ' --backup-share "{0}"' -f $BackupShare.TrimEnd('\')
+}
 if ($IncludeWeekly) { $arguments += ' --include-weekly' }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive
 if ($ReadinessOnly) {
     $taskName = 'NPPES Monthly Import Readiness'
     $action = New-ScheduledTaskAction -Execute $python -WorkingDirectory $PSScriptRoot -Argument "$arguments --readiness-only"
-    Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal | Out-Null
+    Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null
     Start-ScheduledTask -TaskName $taskName
     return
 }
@@ -46,4 +60,4 @@ $action = New-ScheduledTaskAction -Execute $python -WorkingDirectory $PSScriptRo
 $dailyTime = [datetime]::ParseExact($CheckTime, 'HH:mm', [Globalization.CultureInfo]::InvariantCulture)
 $trigger = New-ScheduledTaskTrigger -Daily -At $dailyTime
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 12)
-Register-ScheduledTask -TaskName 'NPPES Monthly Import' -Action $action -Trigger $trigger -Settings $settings -Principal $principal
+Register-ScheduledTask -TaskName 'NPPES Monthly Import' -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force
